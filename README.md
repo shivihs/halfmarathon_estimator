@@ -2,6 +2,9 @@
 
 Aplikacja webowa do przewidywania czasu ukończenia półmaratonu (21.1 km) na podstawie danych zawodnika, wykorzystująca model uczenia maszynowego wytrenowany na danych z Półmaratonu Wrocławskiego z lat 2022-2024.
 
+- Digital Ocean: [@link_do_aplikacji](https://sea-lion-app-dt9u4.ondigitalocean.app/)
+
+
 ## 📋 Opis projektu
 
 Projekt powstał w ramach kursu **"Od zera do AI"** i ma na celu stworzenie praktycznego narzędzia dla biegaczy, które pomoże im oszacować przewidywany czas ukończenia półmaratonu na podstawie ich aktualnej formy i charakterystyk.
@@ -219,7 +222,6 @@ Projekt stworzony na potrzeby edukacyjne w ramach kursu "Od zera do AI". Dane za
 **Damian Siwicki**
 
 - GitHub: [@shivihs](https://github.com/shivihs)
-
 
 
 ---

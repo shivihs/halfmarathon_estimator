@@ -6,25 +6,41 @@ from openai import OpenAI
 from dotenv import load_dotenv
 from pycaret.regression import predict_model
 from pycaret.regression import load_model
-from langfuse import Langfuse
 
 load_dotenv()
 openai_api_key = os.getenv("OPENAI_API_KEY")
 
-# Konfiguracja Langfuse
+# Konfiguracja Langfuse - opcjonalna
 langfuse_public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
 langfuse_secret_key = os.getenv("LANGFUSE_SECRET_KEY")
 langfuse_host = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
 
-# Inicjalizacja Langfuse client
-langfuse = Langfuse(
-    public_key=langfuse_public_key,
-    secret_key=langfuse_secret_key,
-    host=langfuse_host
-)
-
-# Client OpenAI
-client = OpenAI(api_key=openai_api_key)
+# Sprawdź czy Langfuse jest dostępne i skonfigurowane
+langfuse_enabled = False
+if langfuse_public_key and langfuse_secret_key:
+    try:
+        from langfuse.openai import openai
+        import os
+        
+        # Ustaw zmienne środowiskowe dla Langfuse
+        os.environ["LANGFUSE_PUBLIC_KEY"] = langfuse_public_key
+        os.environ["LANGFUSE_SECRET_KEY"] = langfuse_secret_key
+        os.environ["LANGFUSE_HOST"] = langfuse_host
+        
+        # Client OpenAI z automatycznym śledzeniem Langfuse
+        client = openai.OpenAI(
+            api_key=openai_api_key,
+        )
+        langfuse_enabled = True
+        print("✅ Langfuse tracking enabled")
+    except ImportError:
+        # Fallback do standardowego OpenAI
+        client = OpenAI(api_key=openai_api_key)
+        print("⚠️ Langfuse not available, using standard OpenAI")
+else:
+    # Brak konfiguracji Langfuse
+    client = OpenAI(api_key=openai_api_key)
+    print("ℹ️ Langfuse not configured")
 
 MODEL = load_model('halfmarathon_model')
 
@@ -76,6 +92,17 @@ def get_response(prompt, model="gpt-4o-mini"):
     Returns:
         dict: Słownik z kluczami: wiek, plec, czas_5, czy_klub
     """
+    # Ustaw dodatkowe tagi dla Langfuse (jeśli jest włączone)
+    if langfuse_enabled:
+        import uuid
+        session_id = st.session_state.get('session_id', str(uuid.uuid4()))
+        if 'session_id' not in st.session_state:
+            st.session_state['session_id'] = session_id
+        
+        os.environ["LANGFUSE_SESSION_ID"] = session_id
+        os.environ["LANGFUSE_USER_ID"] = "streamlit_user"
+        os.environ["LANGFUSE_TAGS"] = "extraction,halfmarathon,od_zera_do_ai"
+    
     system_prompt = """Jesteś asystentem wydobywającym informacje o biegaczach z tekstu.
 Twoim zadaniem jest wydobyć następujące informacje:
 - wiek: liczba całkowita (int)
@@ -94,64 +121,20 @@ Przykład formatu czasu:
 Przykład odpowiedzi:
 {"wiek": 35, "plec": 1, "czas_5": 1500, "czy_klub": 1}"""
 
-    # Tworzenie trace w Langfuse
-    trace = langfuse.trace(
-        name="extract_runner_info",
-        user_id="streamlit_user",
-        metadata={
-            "model": model,
-            "task": "extract_runner_data"
-        },
-        tags=["openai", "extraction", "halfmarathon"]
-    )
-    
-    # Tworzenie generation (wywołanie OpenAI)
-    generation = trace.generation(
-        name="openai_chat_completion",
+    # Wywołanie OpenAI API
+    # Jeśli Langfuse jest włączone przez langfuse.openai, automatycznie śledzi wywołania
+    response = client.chat.completions.create(
         model=model,
-        model_parameters={
-            "response_format": {"type": "json_object"}
-        },
-        input=[
+        messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt}
-        ]
+        ],
+        response_format={"type": "json_object"}
     )
     
-    try:
-        # Wywołanie OpenAI API
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt}
-            ],
-            response_format={"type": "json_object"}
-        )
-        
-        # Parsuj JSON i zwróć jako słownik
-        result = json.loads(response.choices[0].message.content)
-        
-        # Zaktualizuj generation z wynikiem
-        generation.end(
-            output=result,
-            usage={
-                "prompt_tokens": response.usage.prompt_tokens,
-                "completion_tokens": response.usage.completion_tokens,
-                "total_tokens": response.usage.total_tokens
-            }
-        )
-        
-        return result
-        
-    except Exception as e:
-        # Zaloguj błąd w Langfuse
-        generation.end(
-            output=None,
-            level="ERROR",
-            status_message=str(e)
-        )
-        raise
+    # Parsuj JSON i zwróć jako słownik
+    result = json.loads(response.choices[0].message.content)
+    return result
 
 with tab1:
     st.write("### 📝 Opisz się!")
@@ -383,7 +366,7 @@ with tab3:
     # Sekcja 1: Informacje o modelu
     st.write("#### 🤖 Informacje o modelu")
     st.info("""
-    **Typ modelu:** [DO UZUPEŁNIENIA]
+    **Typ modelu:** Gradient Boosting Regressor
     
     **Cechy wejściowe (features):**
     - Płeć (M/K)
@@ -393,85 +376,223 @@ with tab3:
     
     **Zmienna docelowa (target):**
     - Czas ukończenia półmaratonu (21.1 km) w sekundach
+    
+    **Parametry modelu:**
+    - learning_rate: 0.05
+    - n_estimators: 110
+    - max_features: 1.0
+    - min_samples_split: 5
+    - min_samples_leaf: 2
+    - subsample: 0.4
+    - min_impurity_decrease: 0.2
     """)
     
     st.write("---")
     
-    # Sekcja 2: Metryki modelu
-    st.write("#### 📈 Metryki wydajności modelu")
+    # Sekcja 2: Proces eksperymentów
+    st.write("#### 🔬 Proces eksperymentów i tuningu")
+    
+    st.write("**Eksperyment 1: Trening na danych 2023-2024**")
+    st.write("Pierwsza próba treningu modelu na danych z lat 2023 i 2024:")
+    
+    df_exp1 = pd.DataFrame({
+        'Model': ['Gradient Boosting Regressor'],
+        'MAE': [286.99],
+        'MSE': [150754.62],
+        'RMSE': [387.79],
+        'R²': [0.8736],
+        'RMSLE': [0.0502],
+        'MAPE': [0.0380]
+    })
+    st.dataframe(df_exp1, use_container_width=True)
+    
+    st.write("**Walidacja na danych z 2022 roku:**")
+    st.write("Po sprawdzeniu modelu na danych z 2022 roku (nieznanych podczas treningu):")
+    
+    df_exp2 = pd.DataFrame({
+        'Model': ['Gradient Boosting Regressor'],
+        'MAE': [382.18],
+        'MSE': [285549.89],
+        'RMSE': [534.37],
+        'R²': [0.8281],
+        'RMSLE': [0.0658],
+        'MAPE': [0.0478]
+    })
+    st.dataframe(df_exp2, use_container_width=True)
+    
+    st.write("**Po usunięciu outliers z danych 2022:**")
+    df_exp3 = pd.DataFrame({
+        'Model': ['Gradient Boosting Regressor'],
+        'MAE': [345.84],
+        'MSE': [210704.32],
+        'RMSE': [459.03],
+        'R²': [0.7028],
+        'RMSLE': [0.0602],
+        'MAPE': [0.0449]
+    })
+    st.dataframe(df_exp3, use_container_width=True)
+    
+    st.write("---")
+    
+    st.write("**Eksperyment 2: Trening na połączonych danych z 3 lat (2022-2024)**")
+    st.write("""
+    Ze względu na różnice w wynikach, zdecydowano się na połączenie danych z wszystkich trzech lat.
+    Liczba rekordów po oczyszczeniu:
+    - 2022: 7,765 zawodników
+    - 2023: 8,950 zawodników
+    - 2024: 13,007 zawodników
+    - **Łącznie: 29,722 zawodników**
+    
+    Przetwarzanie danych:
+    - Usunięto rekordy z brakującymi wartościami dla czas_5
+    - Usunięto outliersy (Q1 i Q99 dla wszystkich zmiennych)
+    - Podział na zbiór treningowy i testowy
+    """)
+    
+    st.write("**Wyniki przed tuningiem:**")
+    df_exp4 = pd.DataFrame({
+        'Model': ['Gradient Boosting Regressor'],
+        'MAE': [313.26],
+        'MSE': [174904.21],
+        'RMSE': [418.07],
+        'R²': [0.8612],
+        'RMSLE': [0.0537],
+        'MAPE': [0.0411]
+    })
+    st.dataframe(df_exp4, use_container_width=True)
+    
+    st.write("---")
+    
+    st.write("**Proces tuningu hiperparametrów:**")
+    st.write("""
+    Przeprowadzono szereg eksperymentów z tuningiem:
+    1. **Tuning 1 (RMSE):** optuna, n_iter=1000, fold=5, early_stopping=50 → brak poprawy
+    2. **Tuning 2 (R²):** optuna, n_iter=1000, fold=5, early_stopping=50 → brak poprawy
+    3. **Tuning 3 (RMSE):** optuna, n_iter=2000, fold=10, early_stopping=100 → brak poprawy
+    4. **Tuning 4 (RMSE):** random search, n_iter=1000, fold=10 → **nieznaczna poprawa**
+    """)
+    
+    st.write("**Wyniki po tuningu (cross-validation):**")
+    df_tuned = pd.DataFrame({
+        'Metryka': ['MAE', 'MSE', 'RMSE', 'R²', 'RMSLE', 'MAPE'],
+        'Średnia': [313.54, 174891.71, 418.05, 0.8612, 0.0537, 0.0412]
+    })
+    st.dataframe(df_tuned, use_container_width=True)
+    
+    st.write("---")
+    
+    # Sekcja 3: Finalne metryki
+    st.write("#### 📈 Finalne metryki modelu")
+    
+    st.write("**Wyniki na zbiorze testowym (dane nieznane podczas treningu):**")
     
     col_m1, col_m2, col_m3 = st.columns(3)
     
     with col_m1:
         st.metric(
             label="R² Score",
-            value="[DO UZUPEŁNIENIA]",
-            help="Współczynnik determinacji - jak dobrze model wyjaśnia wariancję"
+            value="0.8436",
+            help="Współczynnik determinacji - model wyjaśnia 84.36% wariancji czasu półmaratonu"
         )
     
     with col_m2:
         st.metric(
             label="MAE",
-            value="[DO UZUPEŁNIENIA]",
-            help="Mean Absolute Error - średni błąd bezwzględny"
+            value="323.87 sek",
+            help="Mean Absolute Error - średni błąd bezwzględny (~5.4 minuty)"
         )
     
     with col_m3:
         st.metric(
             label="RMSE",
-            value="[DO UZUPEŁNIENIA]",
-            help="Root Mean Square Error - pierwiastek ze średniego błędu kwadratowego"
+            value="436.32 sek",
+            help="Root Mean Square Error - pierwiastek ze średniego błędu kwadratowego (~7.3 minuty)"
+        )
+    
+    col_m4, col_m5, col_m6 = st.columns(3)
+    
+    with col_m4:
+        st.metric(
+            label="RMSLE",
+            value="0.0563",
+            help="Root Mean Squared Logarithmic Error"
+        )
+    
+    with col_m5:
+        st.metric(
+            label="MAPE",
+            value="4.26%",
+            help="Mean Absolute Percentage Error - średni błąd procentowy"
+        )
+    
+    with col_m6:
+        st.metric(
+            label="MSE",
+            value="190373.39",
+            help="Mean Squared Error"
         )
     
     st.write("---")
     
-    # Sekcja 3: Dane treningowe
-    st.write("#### 📚 Dane treningowe")
-    st.write("""
-    **Źródło danych:**
-    - Półmaraton Wrocław 2022
-    - Półmaraton Wrocław 2023
-    - Półmaraton Wrocław 2024
+    # Sekcja 4: Feature importance
+    st.write("#### 🎯 Znaczenie cech (Feature Importance)")
+    st.success("""
+    **Kluczowe odkrycie:**
     
-    **Liczba zawodników:** [DO UZUPEŁNIENIA]
+    Analiza wykazała, że **czas_5 (czas biegu na 5 km)** ma dominujący wpływ na predykcję czasu półmaratonu.
+    Pozostałe cechy (płeć, wiek, przynależność do klubu) mają znacznie mniejszy wpływ na wynik.
     
-    **Przetwarzanie danych:**
-    - Usunięto wartości brakujące
-    - Usunięto outliersy (ekstremalne wartości Q1 i Q99)
-    - Przygotowano dane do treningu modelu
-    """)
-    
-    st.write("---")
-    
-    # Sekcja 4: Wykresy i wizualizacje
-    st.write("#### 📉 Wizualizacje")
-    st.info("Tutaj można dodać wykresy prezentujące wydajność modelu, takie jak:")
-    st.write("""
-    - Wykres residuals (błędy predykcji)
-    - Feature importance (ważność cech)
-    - Porównanie wartości rzeczywistych vs predykcja
-    - Dystrybucja błędów
+    To potwierdza intuicję sportową - najlepszym predyktorem czasu na dłuższym dystansie jest
+    wydolność na krótszym dystansie.
     """)
     
     st.write("---")
     
     # Sekcja 5: Wnioski
     st.write("#### 💡 Wnioski i interpretacja")
-    st.success("""
-    **[Miejsce na wnioski po wyborze modelu]**
+    st.write("""
+    **Mocne strony modelu:**
+    - Wysoki współczynnik R² (0.8436) wskazuje na dobrą zdolność predykcyjną
+    - Średni błąd około 5.4 minuty (MAE) jest akceptowalny dla predykcji sportowych
+    - Model jest prosty i interpretowalny
+    - Trening na danych z 3 lat zapewnia większą stabilność
     
-    Tutaj dodaj:
-    - Jakie cechy najbardziej wpływają na czas biegu
-    - Jak dokładny jest model
-    - Dla jakich zawodników model działa najlepiej
-    - Ograniczenia i zastrzeżenia
+    **Ograniczenia:**
+    - Model działa najlepiej dla zawodników o podobnych charakterystykach do danych treningowych
+    - Ekstremalne wartości (bardzo szybcy lub bardzo wolni biegacze) mogą być mniej dokładnie przewidywane
+    - Dane pochodzą tylko z jednego półmaratonu (Wrocław), co może ograniczać generalizację
+    - Tuning hiperparametrów nie przyniósł znaczącej poprawy, co sugeruje, że model osiągnął plateau
+    
+    **Zastosowanie praktyczne:**
+    - Model może służyć jako narzędzie do planowania tempa biegu
+    - Pomaga zawodnikom w realistycznym szacowaniu swoich możliwości
+    - Może być używany przez trenerów do monitorowania postępów zawodników
+    """)
+    
+    st.write("---")
+    
+    # Sekcja 6: Repozytorium
+    st.write("#### 🔗 Kod źródłowy i dokumentacja")
+    st.info("""
+    **Repozytorium GitHub:**
+    
+    Pełny kod projektu, notebook z analizą EDA i pipeline ML dostępny jest na:
+    
+    [https://github.com/shivihs/halfmarathon_estimator.git](https://github.com/shivihs/halfmarathon_estimator.git)
+    
+    Repozytorium zawiera:
+    - Notebook Jupyter z pełną analizą eksploracyjną (EDA)
+    - Pipeline uczenia maszynowego (ML)
+    - Kod aplikacji Streamlit
+    - Zapisany model (halfmarathon_model.pkl)
+    - Dokumentację projektu
     """)
 
 # Stopka z informacją o autorze
 st.markdown("---")
 st.markdown("""
 <div style='text-align: center; color: #6b7280; padding: 20px 0; font-size: 14px;'>
-    <p>Autor: <strong>Damian Siwicki</strong></p>
+    <p>Autor: <strong><a href="https://damiansiwicki.pl" target="_blank" style="color: #1e3a5f; text-decoration: none;">Damian Siwicki</a></strong></p>
     <p>Kurs: <strong>Od zera do AI</strong></p>
 </div>
 """, unsafe_allow_html=True)
